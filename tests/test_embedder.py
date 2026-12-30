@@ -134,3 +134,59 @@ def test_embed_fulltext_single_uses_bucketed_encoding(tiny_modernbert, tmp_path)
     assert (n_tokens, n_chunks) == (1337, 3)
     assert seen == [1024, 1024, 256]
     assert np.linalg.norm(vec) == pytest.approx(1.0, abs=1e-5)
+
+
+def _make_items(n, abstract="w1"):
+    from litmap.zotero import Item
+    return [Item(key=f"K{i:03d}", title="w2", abstract=abstract, authors=[], year="", doi="")
+            for i in range(n)]
+
+
+def test_embed_and_store_caps_long_abstracts(tiny_modernbert, tmp_path):
+    """One long abstract must not blow up the padded size of its whole batch."""
+    from litmap import embedder
+
+    db_path = tmp_path / "embeddings.db"
+    init_db(db_path)
+    seen = []
+    hook = tiny_modernbert[0].register_forward_pre_hook(
+        lambda _m, args: seen.append(args[0]["input_ids"].shape[1])
+    )
+    before = tiny_modernbert.max_seq_length
+    try:
+        with patch.object(embedder, "_get_model", return_value=tiny_modernbert):
+            embedder._embed_and_store(_make_items(2, abstract="w1 " * 1200), db_path)
+    finally:
+        hook.remove()
+
+    assert seen == [embedder._ABSTRACT_MAX_TOKENS]
+    # the full-text path shares this model and needs its original limit back
+    assert tiny_modernbert.max_seq_length == before
+    assert get_embedding("K001", db_path) is not None
+
+
+def test_embed_and_store_keeps_finished_batches_after_crash(tmp_path):
+    from litmap import embedder
+
+    db_path = tmp_path / "embeddings.db"
+    init_db(db_path)
+    model = MagicMock(max_seq_length=8192)
+    first_batch = np.ones((embedder._BATCH_SIZE, DIMS), dtype=np.float32)
+    model.encode.side_effect = [first_batch, RuntimeError("out of memory")]
+    with patch.object(embedder, "_get_model", return_value=model):
+        with pytest.raises(RuntimeError, match="out of memory"):
+            embedder._embed_and_store(_make_items(embedder._BATCH_SIZE + 5), db_path)
+
+    assert len(embedder._existing_keys(db_path)) == embedder._BATCH_SIZE
+    assert model.max_seq_length == 8192
+
+
+@pytest.mark.parametrize("available, device", [(True, "mps"), (False, "cpu")])
+def test_get_model_falls_back_to_cpu(monkeypatch, available, device):
+    from litmap import embedder
+
+    monkeypatch.setattr(embedder, "_model", None)
+    with patch("torch.backends.mps.is_available", return_value=available), \
+         patch("sentence_transformers.SentenceTransformer") as st:
+        embedder._get_model()
+    st.assert_called_once_with(embedder.MODEL_NAME, device=device)

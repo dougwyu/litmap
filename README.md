@@ -37,7 +37,7 @@ uv venv
 uv pip install -e .
 ```
 
-On first use, `sentence-transformers` downloads the `Alibaba-NLP/gte-modernbert-base` embedding model (~570 MB). Subsequent runs are fully offline. On Apple Silicon, inference uses Metal (MPS) automatically.
+On first use, `sentence-transformers` downloads the `Alibaba-NLP/gte-modernbert-base` embedding model (~570 MB). Subsequent runs are fully offline. On Apple Silicon, inference uses Metal (MPS) automatically. On other machines it runs on the CPU, which is slower.
 
 ---
 
@@ -160,7 +160,7 @@ Options:
       --force    Re-embed all papers, even those already in the cache
 ```
 
-Embed all Zotero items (title + abstract) not yet in the cache. Runs automatically before every command, so manual invocation is rarely needed. Use `--force` to regenerate all embeddings (e.g. after switching models).
+Embed all Zotero items (title + abstract) not yet in the cache. Runs automatically before every command, so manual invocation is rarely needed. Use `--force` to regenerate all embeddings (e.g. after switching models). Text beyond 512 tokens is ignored, and progress is saved after every batch, so an interrupted sync resumes where it stopped.
 
 ### `litmap sync-fulltext`
 
