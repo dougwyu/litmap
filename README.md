@@ -171,7 +171,7 @@ Options:
       --force            Re-embed even already-processed PDFs
 ```
 
-Embeds the full text of every Zotero item that has a local PDF attachment. Text is extracted with PyMuPDF, split into non-overlapping chunks of `--max-tokens` tokens, and encoded one chunk at a time on MPS (to avoid GPU OOM on long documents). The chunk vectors are averaged and L2-normalised into a single 768-dimensional vector per paper. Vectors are stored in the `fulltext_embeddings` table and automatically preferred over title+abstract embeddings in `search`, `map`, and `cluster`. Papers without a local PDF fall back to title+abstract silently.
+Embeds the full text of every Zotero item that has a local PDF attachment. Text is extracted with PyMuPDF, split into non-overlapping chunks of `--max-tokens` tokens, and encoded one chunk at a time on MPS (to avoid GPU OOM on long documents). Chunks are padded to a small set of fixed lengths, because PyTorch's MPS backend permanently caches a compiled graph for every distinct input length; the padding is masked and does not affect the vectors. The chunk vectors are averaged and L2-normalised into a single 768-dimensional vector per paper. Vectors are stored in the `fulltext_embeddings` table and automatically preferred over title+abstract embeddings in `search`, `map`, and `cluster`. Papers without a local PDF fall back to title+abstract silently.
 
 The job is safe to interrupt and resume — already-embedded papers are skipped unless `--force` is passed. Use `--collection` to scope the run to a single collection (works for both personal and group library collections), which is useful for testing higher token counts on a smaller set before committing to a full-library run.
 

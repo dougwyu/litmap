@@ -173,6 +173,48 @@ def _truncate_to_tokens(text: str, max_tokens: int = _MAX_TOKENS) -> tuple[str, 
     return truncated_text, max_tokens
 
 
+def _padded_length(n_tokens: int, max_length: Optional[int]) -> int:
+    """Round a sequence length up to 256, 512 or a multiple of 1024, capped at max_length."""
+    if n_tokens <= 256:
+        length = 256
+    elif n_tokens <= 512:
+        length = 512
+    else:
+        length = -(-n_tokens // 1024) * 1024
+    return max(n_tokens, min(length, max_length)) if max_length else length
+
+
+def _encode_chunk(model, text: str) -> np.ndarray:
+    """Encode one text to a normalised vector, padded to one of a few fixed lengths.
+
+    PyTorch's MPS backend compiles and caches a graph for every distinct input
+    shape and never evicts it (torch.mps.empty_cache() does not help). Chunks of
+    arbitrary length therefore leak GPU memory until the process runs out.
+    Padding is masked out by attention, so the vector is unaffected.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    # preprocess() replaced tokenize() in newer sentence-transformers
+    tokenize = getattr(model, "preprocess", None) or model.tokenize
+    features = tokenize([text])
+    n_tokens = features["input_ids"].shape[1]
+    n_pad = _padded_length(n_tokens, model.max_seq_length) - n_tokens
+    fill = {"input_ids": model.tokenizer.pad_token_id, "attention_mask": 0, "token_type_ids": 0}
+    for name, value in fill.items():
+        if name in features:
+            features[name] = F.pad(features[name], (0, n_pad), value=value)
+    features = {
+        k: v.to(model.device) if isinstance(v, torch.Tensor) else v
+        for k, v in features.items()
+    }
+    model.eval()
+    with torch.inference_mode():
+        vec = model(features)["sentence_embedding"][0]
+        vec = F.normalize(vec.float(), dim=0)
+    return vec.cpu().numpy()
+
+
 def _embed_fulltext_single(item: Item, max_tokens: int = _MAX_TOKENS) -> Optional[tuple[np.ndarray, int, int]]:
     """Extract, chunk, embed and average a single paper's full text.
 
@@ -206,11 +248,7 @@ def _embed_fulltext_single(item: Item, max_tokens: int = _MAX_TOKENS) -> Optiona
     n_chunks = len(chunk_texts)
 
     # Encode one chunk at a time to avoid OOM on MPS with long documents
-    chunk_vecs = []
-    for chunk_text in chunk_texts:
-        vec = model.encode([chunk_text], normalize_embeddings=True, show_progress_bar=False)
-        chunk_vecs.append(vec[0])
-    vecs = np.stack(chunk_vecs)
+    vecs = np.stack([_encode_chunk(model, chunk_text) for chunk_text in chunk_texts])
     mean_vec = np.mean(vecs, axis=0).astype(np.float32)
     norm = np.linalg.norm(mean_vec)
     if norm > 0:
